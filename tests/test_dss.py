@@ -33,7 +33,7 @@ def test_normalize():
 def test_guess_columns_synonyms():
     g = guess_columns(["Mouse ID", "Genotype", "Day", "Weight (g)", "Group"], core.TIME_SYNONYMS)
     assert g == {"raton": "Mouse ID", "genotipo": "Genotype", "tratamiento": "Group", "dia": "Day",
-                 "peso": "Weight (g)", "dai": None}
+                 "peso": "Weight (g)", "dai": None, "heces": None, "sangre": None, "valoracion": None}
 
 
 def test_example_is_recognised(prepared):

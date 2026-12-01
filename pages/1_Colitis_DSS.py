@@ -22,9 +22,13 @@ from labapp.common.stats import (
     format_p,
     two_way_anova,
 )
-from labapp.modules.dss import core, curves
+from labapp.modules.dss import blocks, core, curves
 
-EXAMPLE = Path(__file__).resolve().parents[1] / "examples" / "dss_ejemplo.xlsx"
+EXAMPLES_DIR = Path(__file__).resolve().parents[1] / "examples"
+EXAMPLES = {
+    "Formato del laboratorio: bloques por día, una hoja por tratamiento": EXAMPLES_DIR / "dss_ejemplo_bloques.xlsx",
+    "Formato tabla: una fila por ratón y día": EXAMPLES_DIR / "dss_ejemplo.xlsx",
+}
 NONE = "(ninguna)"
 
 st.set_page_config(page_title="Colitis DSS · AppLabo", page_icon="🐭", layout="wide")
@@ -46,12 +50,25 @@ def show_table(df: pd.DataFrame, **kw) -> None:
             view[c] = view[c].map(format_p)
         elif pd.api.types.is_float_dtype(view[c]):
             view[c] = view[c].round(3)
-    st.dataframe(view, hide_index=True, use_container_width=True, **kw)
+    st.dataframe(view, hide_index=True, width="stretch", **kw)
 
 
 @st.cache_data(show_spinner=False)
 def load(content: bytes) -> dict[str, pd.DataFrame]:
     return core.read_workbook(io.BytesIO(content))
+
+
+@st.cache_data(show_spinner="Leyendo el Excel...")
+def load_blocks(content: bytes) -> blocks.BlockData:
+    return blocks.read_blocks(content)
+
+
+def keep_valid(key: str, options: list, default: list) -> None:
+    """Si cambian las opciones (otro Excel), vuelve a la selección por defecto en vez de dejarla vacía."""
+    sig = f"_{key}_options"
+    if st.session_state.get(sig) != list(options):
+        st.session_state[sig] = list(options)
+        st.session_state[key] = list(default)
 
 
 def column_selector(label: str, columns: list[str], guess: str | None, key: str, required: bool) -> str | None:
@@ -65,16 +82,18 @@ def column_selector(label: str, columns: list[str], guess: str | None, key: str,
 st.header("1. Cargar datos")
 c1, c2 = st.columns([2, 1])
 with c1:
-    upload = st.file_uploader("Excel con los datos del experimento (.xlsx)", type=["xlsx", "xls"])
+    upload = st.file_uploader("Excel con los datos del experimento (.xlsx)", type=["xlsx"])
 with c2:
-    use_example = st.toggle("Usar el Excel de ejemplo (datos inventados)", value=upload is None)
-    st.download_button("⬇️ Descargar plantilla de ejemplo", EXAMPLE.read_bytes(), file_name="dss_ejemplo.xlsx",
-                       help="Úsala como plantilla para tus datos: mismas hojas y columnas.")
+    use_example = st.toggle("Usar un Excel de ejemplo (datos inventados)", value=upload is None)
+    example_name = st.selectbox("Ejemplo / plantilla", list(EXAMPLES), disabled=not use_example, key="ejemplo")
+    st.download_button("⬇️ Descargar esta plantilla", EXAMPLES[example_name].read_bytes(),
+                       file_name=EXAMPLES[example_name].name,
+                       help="Úsala como plantilla para tus datos.")
 
 if upload is not None and not use_example:
     content, source = upload.getvalue(), upload.name
 elif use_example:
-    content, source = EXAMPLE.read_bytes(), "dss_ejemplo.xlsx (datos inventados)"
+    content, source = EXAMPLES[example_name].read_bytes(), f"{EXAMPLES[example_name].name} (datos inventados)"
 else:
     st.info("Carga un Excel o activa el ejemplo para empezar.")
     st.stop()
@@ -84,77 +103,141 @@ try:
 except Exception as exc:  # noqa: BLE001
     st.error(f"No se pudo leer el Excel: {exc}")
     st.stop()
-if not sheets:
-    st.error("El Excel no tiene hojas con datos.")
-    st.stop()
-st.success(f"Archivo: **{source}** · hojas: {', '.join(sheets)}")
+if sheets and core.is_table_format(sheets):
+    fmt = "tabla"
+else:
+    block_data = load_blocks(content)
+    if not block_data.ok:
+        st.error("No se ha reconocido el formato del Excel. Se aceptan dos formatos (descarga las plantillas):")
+        st.markdown("- **Bloques por día**: una hoja por tratamiento, una fila 'Día 1, Día 2…' y debajo "
+                    "'Peso, Heces, Sangre…' para cada día.\n- **Tabla**: una fila por ratón y día con columnas "
+                    "Ratón, Genotipo, Día, Peso.")
+        show_table(pd.DataFrame([r.__dict__ for r in block_data.reports]))
+        st.stop()
+    fmt = "bloques"
+st.success(f"Archivo: **{source}** · formato: **{'bloques por día' if fmt == 'bloques' else 'tabla'}** · "
+           f"hojas: {', '.join(sheets) if fmt == 'tabla' else ', '.join(r.hoja for r in block_data.reports)}")
 
-# ---------------------------------------------------------------- 2. Columnas
-st.header("2. Hojas y columnas")
-time_guess, end_guess = core.guess_sheets(sheets)
-names = list(sheets)
-with st.expander("Revisa que las columnas se han reconocido bien", expanded=False):
-    s1, s2 = st.columns(2)
-    time_sheet = s1.selectbox("Hoja de seguimiento (ratón × día)", names, index=names.index(time_guess))
-    end_options = [NONE] + [n for n in names if n != time_sheet]
-    end_sheet = s2.selectbox("Hoja de puntos finales (un ratón por fila)", end_options,
-                             index=end_options.index(end_guess) if end_guess in end_options else 0)
-    end_sheet = None if end_sheet == NONE else end_sheet
+# ---------------------------------------------------------------- 2. Lectura
+st.header("2. Lectura del Excel")
+if fmt == "bloques":
+    rep = pd.DataFrame([r.__dict__ for r in block_data.reports]).rename(columns={
+        "hoja": "hoja", "leida": "leída", "motivo": "observaciones", "genotipos": "genotipos", "ratones": "ratones",
+        "dias": "días con datos", "variables": "variables diarias", "puntos_finales": "puntos finales",
+        "huecos_vacios": "filas vacías"})
+    rep["leída"] = rep["leída"].map({True: "✅", False: "❌ (ignorada)"})
+    st.markdown("**Qué se ha leído de cada hoja** (cada hoja leída = un tratamiento). Compruébalo con tu Excel:")
+    show_table(rep)
+    if block_data.messages:
+        with st.expander(f"⚠️ Avisos sobre los datos ({len(block_data.messages)}): revísalos", expanded=True):
+            for m in block_data.messages:
+                st.markdown(f"- {m}")
 
-    tcols = [str(c) for c in sheets[time_sheet].columns]
-    tguess = guess_columns(tcols, core.TIME_SYNONYMS)
-    st.markdown("**Seguimiento**")
-    cols = st.columns(6)
-    time_map: dict[str, str | None] = {}
-    labels = {"raton": "Ratón *", "genotipo": "Genotipo *", "tratamiento": "Grupo / tratamiento",
-              "dia": "Día *", "peso": "Peso *", "dai": "DAI"}
-    for col, key in zip(cols, labels):
-        with col:
-            time_map[key] = column_selector(labels[key], tcols, tguess[key], f"t_{key}",
-                                            required=key in core.REQUIRED_TIME)
+    st.markdown("**Opciones de lectura**")
+    o1, o2 = st.columns(2)
+    with o1:
+        legend_txt = ", ".join(sorted(set(block_data.legend.values()))) or "ninguna"
+        use_dead = st.checkbox("Usar los valores de las celdas marcadas como muerto/sacrificado", value=False,
+                               help=f"Leyendas de color encontradas: {legend_txt}. Esas celdas suelen ser copias del "
+                                    "último día vivo, por eso por defecto NO se usan.")
+        day_opts = {f"{h} · día {d:g}": (h, d) for h, d in
+                    sorted({(h, d) for h, d in zip(block_data.time["hoja"], block_data.time["dia"])})}
+        default_ex = [k for k, v in day_opts.items() if v in block_data.suspicious_days]
+        keep_valid("excluir_dias", list(day_opts), default_ex)
+        ex_days = st.multiselect("Excluir días de una hoja (p. ej. días copiados)", list(day_opts),
+                                 key="excluir_dias")
+    with o2:
+        agree, total = block_data.scale_agreement
+        impute = st.radio(
+            "Si la 'Valoración pérdida de peso' está vacía",
+            ["Calcularla con la escala estándar", "Contarla como 0 (lo que hace la fórmula del Excel)"],
+            help=blocks.DAI_SCALE_TEXT, key="imputar").startswith("Calcular")
+        if total:
+            st.caption(f"Escala estándar ({blocks.DAI_SCALE_TEXT}): coincide con tus valoraciones en "
+                       f"{agree} de {total} casos ({agree / total:.0%}).")
+        all_days = sorted(block_data.time["dia"].unique())
+        baseline_day = st.selectbox("Día basal para el % de peso", all_days, index=0,
+                                    format_func=lambda d: f"Día {d:g}")
+    use_treatment = True
+    fallback = False
+    data = core.prepare_blocks(block_data, use_dead, [day_opts[k] for k in ex_days], use_treatment,
+                               baseline_day, fallback, impute)
+else:
+    time_guess, end_guess = core.guess_sheets(sheets)
+    names = list(sheets)
+    with st.expander("Revisa que las columnas se han reconocido bien", expanded=False):
+        s1, s2 = st.columns(2)
+        time_sheet = s1.selectbox("Hoja de seguimiento (ratón × día)", names, index=names.index(time_guess))
+        end_options = [NONE] + [n for n in names if n != time_sheet]
+        end_sheet = s2.selectbox("Hoja de puntos finales (un ratón por fila)", end_options,
+                                 index=end_options.index(end_guess) if end_guess in end_options else 0)
+        end_sheet = None if end_sheet == NONE else end_sheet
 
-    end_map = None
-    if end_sheet:
-        ecols = [str(c) for c in sheets[end_sheet].columns]
-        eguess = guess_columns(ecols, core.END_SYNONYMS)
-        st.markdown("**Puntos finales** (el resto de columnas numéricas también se podrán analizar)")
-        cols = st.columns(5)
-        elabels = {"raton": "Ratón *", "genotipo": "Genotipo", "tratamiento": "Grupo / tratamiento",
-                   "longitud_colon": "Longitud de colon", "score_histologico": "Score histológico"}
-        end_map = {}
-        for col, key in zip(cols, elabels):
-            with col:
-                end_map[key] = column_selector(elabels[key], ecols, eguess[key], f"e_{key}", required=key == "raton")
+        tcols = [str(c) for c in sheets[time_sheet].columns]
+        tguess = guess_columns(tcols, core.TIME_SYNONYMS)
+        st.markdown("**Seguimiento**")
+        time_map: dict[str, str | None] = {}
+        labels = {"raton": "Ratón *", "genotipo": "Genotipo *", "tratamiento": "Grupo / tratamiento",
+                  "dia": "Día *", "peso": "Peso *", "dai": "DAI", "heces": "Heces", "sangre": "Sangre",
+                  "valoracion": "Valoración pérdida de peso"}
+        keys = list(labels)
+        for row_keys in (keys[:5], keys[5:]):
+            for col, key in zip(st.columns(5), row_keys):
+                with col:
+                    time_map[key] = column_selector(labels[key], tcols, tguess[key], f"t_{key}",
+                                                    required=key in core.REQUIRED_TIME)
 
-    st.markdown("**Opciones**")
-    o1, o2, o3 = st.columns(3)
-    use_treatment = o1.checkbox("Formar grupos con genotipo · tratamiento", value=bool(time_map.get("tratamiento")),
-                                disabled=not time_map.get("tratamiento"),
-                                help="Si lo desactivas, los grupos son solo los genotipos.")
-    baseline_day = o2.number_input("Día basal para el % de peso", value=0.0, step=1.0)
-    fallback = o3.checkbox("Si falta el día basal, usar el primer día con peso", value=False)
+        end_map = None
+        if end_sheet:
+            ecols = [str(c) for c in sheets[end_sheet].columns]
+            eguess = guess_columns(ecols, core.END_SYNONYMS)
+            st.markdown("**Puntos finales** (el resto de columnas numéricas también se podrán analizar)")
+            elabels = {"raton": "Ratón *", "genotipo": "Genotipo", "tratamiento": "Grupo / tratamiento",
+                       "longitud_colon": "Longitud de colon", "score_histologico": "Score histológico"}
+            end_map = {}
+            for col, key in zip(st.columns(5), elabels):
+                with col:
+                    end_map[key] = column_selector(elabels[key], ecols, eguess[key], f"e_{key}",
+                                                   required=key == "raton")
 
-try:
-    data = core.prepare(sheets, time_sheet, time_map, end_sheet, end_map, use_treatment, baseline_day, fallback)
-except ValueError as exc:
-    st.error(str(exc))
-    st.stop()
+        st.markdown("**Opciones**")
+        o1, o2, o3 = st.columns(3)
+        use_treatment = o1.checkbox("Formar grupos con genotipo · tratamiento",
+                                    value=bool(time_map.get("tratamiento")),
+                                    disabled=not time_map.get("tratamiento"),
+                                    help="Si lo desactivas, los grupos son solo los genotipos.")
+        baseline_day = o2.number_input("Día basal para el % de peso", value=0.0, step=1.0)
+        fallback = o3.checkbox("Si falta el día basal, usar el primer día con peso", value=False)
+    try:
+        data = core.prepare(sheets, time_sheet, time_map, end_sheet, end_map, use_treatment, baseline_day,
+                            fallback)
+    except ValueError as exc:
+        st.error(str(exc))
+        st.stop()
+
 for msg in data.messages:
     st.warning(msg)
 
-with st.expander("Ver datos procesados"):
-    st.dataframe(data.time, hide_index=True, use_container_width=True)
+with st.expander("Ver datos procesados (tabla larga: una fila por ratón y día)"):
+    st.dataframe(data.time, hide_index=True, width="stretch")
     if not data.endpoints.empty:
-        st.dataframe(data.endpoints, hide_index=True, use_container_width=True)
-TABLES["datos_seguimiento"] = data.time
-if not data.endpoints.empty:
-    TABLES["datos_puntos_finales"] = data.endpoints
+        st.dataframe(data.endpoints, hide_index=True, width="stretch")
 
 # ---------------------------------------------------------------- 3. Grupos
 st.header("3. Grupos")
+keep_valid("excluir_ratones", sorted(data.time["raton"].unique()), [])
+excluded = st.multiselect("Excluir ratones de todos los análisis (opcional)", sorted(data.time["raton"].unique()),
+                          key="excluir_ratones",
+                          help="Por ejemplo, un ratón con un error de registro o un outlier justificado. "
+                               "Anota el motivo en tu cuaderno.")
+data = core.exclude(data, excluded)
+TABLES["datos_seguimiento"] = data.time
+if not data.endpoints.empty:
+    TABLES["datos_puntos_finales"] = data.endpoints
 default_order = core.default_group_order(data.groups)
+keep_valid("grupos", default_order, default_order)
 groups = st.multiselect("Grupos a incluir (el orden de selección es el orden en las gráficas)",
-                        default_order, default=default_order)
+                        default_order, key="grupos")
 if len(groups) < 2:
     st.warning("Selecciona al menos 2 grupos.")
     st.stop()
@@ -166,23 +249,44 @@ all_pairs = {f"{a}  vs  {b}": (a, b) for a, b in itertools.combinations(groups, 
 
 # ---------------------------------------------------------------- 4. Resultados
 st.header("4. Resultados")
-tab_names = ["📉 Peso", "🩸 DAI", "📏 Puntos finales", "💾 Exportar", "❓ Ayuda estadística"]
-if not data.has_dai:
-    tab_names.remove("🩸 DAI")
+all_days_data = sorted(data.time["dia"].unique())
+d1, d2 = st.columns([1, 2])
+shade_on = d1.checkbox("Sombrear el periodo de DSS en las curvas", value=data.dss_last_day is not None)
+dss_period = None
+if shade_on:
+    dss_period = d2.select_slider("Periodo de DSS (días)", options=all_days_data,
+                            value=(all_days_data[0], data.dss_last_day if data.dss_last_day in all_days_data
+                                   else all_days_data[-1]), format_func=lambda d: f"{d:g}")
+    if data.dss_last_day is not None:
+        d2.caption(f"Detectado en el Excel: último día de DSS = día {data.dss_last_day:g}.")
+tab_names = ["📉 Peso", "🩸 DAI y puntuaciones", "📏 Puntos finales", "💾 Exportar", "❓ Ayuda estadística"]
+if not data.score_vars:
+    tab_names.remove("🩸 DAI y puntuaciones")
 tabs = dict(zip(tab_names, st.tabs(tab_names)))
 
 
 def render_curve(value: str, ylabel: str, key: str, hline: float | None = None) -> None:
-    days_all = sorted(data.time.loc[data.time[value].notna(), "dia"].unique())
+    sub = data.time[data.time["grupo"].isin(groups)].dropna(subset=[value])
+    days_all = sorted(sub["dia"].unique())
+    # Días con datos en TODOS los grupos (si un día falta en un grupo, el ANOVA excluiría a todos sus ratones)
+    common = [d for d in days_all if sub.loc[sub["dia"] == d, "grupo"].nunique() == len(groups)]
     c1, c2, c3 = st.columns([2, 1, 1])
-    default_days = [d for d in days_all if d != baseline_day] if value == "peso_pct" else days_all
-    days = c1.multiselect("Días incluidos en la estadística", days_all, default=default_days, key=f"{key}_days",
-                          help="Por defecto se excluye el día basal del % de peso (vale 100 en todos los ratones).")
+    default_days = [d for d in common if not (value == "peso_pct" and d == baseline_day)]
+    keep_valid(f"{key}_days", days_all + ["|"] + default_days, default_days)
+    days = c1.multiselect("Días incluidos en la estadística", days_all, key=f"{key}_days",
+                          format_func=lambda d: f"{d:g}",
+                          help="Por defecto: los días con datos en todos los grupos, sin el día basal del % de "
+                               "peso (vale 100 en todos los ratones).")
+    missing_days = [d for d in days_all if d not in common]
+    if missing_days:
+        c1.caption(f"Días sin datos en algún grupo (no seleccionados por defecto): "
+                   f"{', '.join(f'{d:g}' for d in missing_days)}.")
     padjust = c2.selectbox("Corrección múltiple (post-hoc)", list(curves.PADJUST), key=f"{key}_padj")
     parametric = c3.radio("Post-hoc por día", ["t de Welch", "Mann-Whitney"], key=f"{key}_par",
                           horizontal=True) == "t de Welch"
     default_pairs = list(pair_labels)
-    chosen = st.multiselect("Comparaciones post-hoc", list(all_pairs), default=default_pairs, key=f"{key}_pairs",
+    keep_valid(f"{key}_pairs", list(all_pairs), default_pairs)
+    chosen = st.multiselect("Comparaciones post-hoc", list(all_pairs), key=f"{key}_pairs",
                             help="Por defecto, solo las comparaciones que cambian un único factor.")
     pairs = [all_pairs[c] for c in chosen]
     hp = core.highlight_pair(groups)
@@ -200,18 +304,20 @@ def render_curve(value: str, ylabel: str, key: str, hline: float | None = None) 
         sel = posthoc[(posthoc["grupo_A"] == a) & (posthoc["grupo_B"] == b)]
         stars = dict(zip(sel["día"], sel["significación"]))
 
+    shade = (dss_period[0], dss_period[1], "DSS") if dss_period else None
     fig = plots.line_mean_sem(summary, "dia", "grupo", groups=groups, xlabel="Día", ylabel=ylabel,
-                              stars=stars, hline=hline)
+                              stars=stars, hline=hline, shade=shade,
+                              figsize=(6.6, 3.8) if len(groups) > 4 else (5.0, 3.8))
     left, right = st.columns([3, 2])
     with left:
-        st.pyplot(fig, use_container_width=False)
+        st.pyplot(fig, width="content")
         if stars:
             st.caption(f"Asteriscos: {star_choice} ({padjust}). * p<0.05, ** p<0.01, *** p<0.001, **** p<0.0001.")
     FIGS[f"{key}_curva"] = fig
     with right:
         st.markdown("**Media ± SEM por día**")
         wide = summary.assign(txt=summary.apply(lambda r: f"{r['media']:.2f} ± {r['SEM']:.2f} (n={r['n']})", axis=1))
-        st.dataframe(wide.pivot(index="dia", columns="grupo", values="txt"), use_container_width=True)
+        st.dataframe(wide.pivot(index="dia", columns="grupo", values="txt"), width="stretch")
     TABLES[f"{key}_resumen"] = summary
 
     if st.checkbox("Mostrar curvas individuales por ratón (para revisar los datos)", key=f"{key}_ind"):
@@ -252,9 +358,13 @@ with tabs["📉 Peso"]:
     else:
         render_curve("peso", core.label("peso"), "peso_g")
 
-if "🩸 DAI" in tabs:
-    with tabs["🩸 DAI"]:
-        render_curve("dai", core.label("dai"), "dai")
+if "🩸 DAI y puntuaciones" in tabs:
+    with tabs["🩸 DAI y puntuaciones"]:
+        score_labels = {"dai": "DAI", "heces": "Heces", "sangre": "Sangre", "valoracion_usada": "Valoración peso"}
+        var = st.radio("Variable", data.score_vars, horizontal=True, format_func=score_labels.get, key="score_var")
+        if var == "dai" and "heces" in data.time:
+            st.caption("DAI = (heces + sangre + valoración de pérdida de peso) / 3, cada componente de 0 a 4.")
+        render_curve(var, core.label("valoracion" if var == "valoracion_usada" else var), var)
 
 with tabs["📏 Puntos finales"]:
     if data.endpoints.empty or not data.endpoint_vars:
@@ -290,7 +400,7 @@ with tabs["📏 Puntos finales"]:
                                    show_ns=show_ns, kind=kind)
             left, right = st.columns([2, 3])
             with left:
-                st.pyplot(fig, use_container_width=False)
+                st.pyplot(fig, width="content")
             FIGS[f"final_{safe_name(var)}"] = fig
             with right:
                 if res.test == "ninguno":

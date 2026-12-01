@@ -60,12 +60,18 @@ def line_mean_sem(
     stars: dict | None = None,
     figsize: tuple[float, float] = (5.0, 3.8),
     hline: float | None = None,
+    shade: tuple[float, float, str] | None = None,
 ) -> plt.Figure:
-    """Curvas media ± SEM por grupo. `stars` = {valor_x: texto} se dibuja encima."""
+    """Curvas media ± SEM por grupo. `stars` = {valor_x: texto} se dibuja encima.
+    `shade` = (desde, hasta, texto) sombrea un periodo (p. ej. la administración de DSS)."""
     apply_style()
     groups = groups or list(pd.unique(summary[group]))
     styles = group_styles(groups)
     fig, ax = plt.subplots(figsize=figsize)
+    if shade is not None:
+        ax.axvspan(shade[0], shade[1], color="0.92", zorder=0, lw=0)
+        ax.text((shade[0] + shade[1]) / 2, 1.0, shade[2], transform=ax.get_xaxis_transform(), ha="center",
+                va="bottom", fontsize=9, color="0.35")
     if hline is not None:
         ax.axhline(hline, color="0.7", lw=0.8, ls="--", zorder=0)
     for g in groups:
@@ -90,7 +96,10 @@ def line_mean_sem(
     ax.set_ylabel(ylabel)
     if title:
         ax.set_title(title)
-    ax.legend(loc="best", fontsize=9)
+    if len(groups) > 4:  # muchas curvas: leyenda fuera del gráfico
+        ax.legend(loc="upper left", bbox_to_anchor=(1.02, 1), fontsize=8)
+    else:
+        ax.legend(loc="best", fontsize=9)
     fig.tight_layout()
     return fig
 

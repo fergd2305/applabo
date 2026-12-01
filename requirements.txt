@@ -1,5 +1,5 @@
 # Dependencias de AppLabo. Probado con Python 3.13 y las versiones indicadas entre paréntesis.
-streamlit>=1.40,<2        # (1.67.0) interfaz web local
+streamlit>=1.50,<2        # (1.67.0) interfaz web local
 pandas>=2.2,<4            # (3.1.2) tablas
 openpyxl>=3.1,<4          # (3.1.5) leer/escribir Excel
 numpy>=1.26,<3            # (2.5.5)

@@ -100,37 +100,64 @@ Las siguientes veces solo tienes que activar el entorno y ejecutar `streamlit ru
 
 ## 3. Uso del módulo de colitis por DSS
 
-1. **Prepara el Excel** con el formato de `examples/dss_ejemplo.xlsx` (también lo puedes descargar desde la app
+1. **Prepara el Excel** con uno de los dos formatos de abajo (también lo puedes descargar desde la app
    con el botón *Descargar plantilla de ejemplo*). **Guarda tus Excel reales en la carpeta `data/`.**
 2. En la app, entra en **Colitis DSS** (menú de la izquierda), desactiva *Usar el Excel de ejemplo* y carga tu archivo.
 3. En **2. Hojas y columnas**, comprueba que cada columna se ha reconocido bien. Si no, elígela a mano.
 4. En **3. Grupos**, elige qué grupos incluir. El orden en que los selecciones será el orden en las gráficas.
 5. Revisa los resultados en cada pestaña y descarga todo desde **💾 Exportar**.
 
-### Formato del Excel
+### Formatos de Excel que entiende la app
+
+La app reconoce el formato **sola** y muestra una tabla con lo que ha leído de cada hoja para que lo compruebes.
+
+#### A) Formato del laboratorio: bloques por día (recomendado)
+
+Es el formato de las hojas de seguimiento habituales. La plantilla es `examples/dss_ejemplo_bloques.xlsx`.
+
+```
+           |        Día 1         |              Día 2                  | ... |  Día 8  |
+           | Peso Heces Sangre .. | Peso Heces Sangre Pérdida Valor. DAI| ... |   ...   | Longitud
+BAMBI-WT 1 | 25.1   0     0       | 25.3  ...                           |     |         |   6.2
+         2 | ...
+BAMBI-KO 1 | ...
+```
+
+- **Cada hoja es un tratamiento** (Control, Neo-Met…). Las hojas sin datos de este tipo se ignoran.
+- Cada día empieza en una columna **Peso**. El número de día se lee del rótulo **"Día N"** de encima, aunque esté
+  en una celda combinada o desplazada.
+- El **genotipo** puede estar en celdas combinadas o solo en la primera fila del grupo. Al lado va el **número de
+  ratón**.
+- Las columnas que hay detrás del último día (**Longitud**, etc.) son puntos finales.
+- El **% de peso** se calcula respecto al primer día (normalmente el Día 1). El **DAI** se recalcula como
+  (heces + sangre + valoración de pérdida de peso) / 3. Si la valoración está vacía, se calcula con la escala
+  estándar (0: < 1 %, 1: 1–5 %, 2: 5–10 %, 3: 10–20 %, 4: > 20 %) o se cuenta como 0 (tú eliges).
+- **Ratones muertos**: si las celdas están coloreadas con el color de una leyenda "Muertos" o "Sacrificados",
+  esos días no se usan, porque suelen ser copias del último día vivo.
+- Una nota con **"Último día DSS"** sirve para sombrear el periodo de DSS en las gráficas.
+- La app avisa si un **día entero es copia del anterior**: se excluye por defecto. También avisa si un ratón tiene
+  el **mismo peso los últimos días** sin estar marcado, por si es un ratón muerto sin marcar.
+- Las tablas de medias, volúmenes bebidos y notas que haya debajo se ignoran.
+
+#### B) Formato tabla: una fila por ratón y día
+
+Plantilla: `examples/dss_ejemplo.xlsx`.
 
 **Hoja `seguimiento`**: una fila por ratón y día.
 
-| Ratón | Genotipo | Tratamiento | Día | Peso (g) | DAI |
-|---|---|---|---|---|---|
-| M01 | WT | DSS 2.5% | 0 | 22.1 | 0 |
-| M01 | WT | DSS 2.5% | 1 | 22.0 | 0 |
-| … | | | | | |
+| Ratón | Genotipo | Tratamiento | Día | Peso (g) | DAI | Heces | Sangre |
+|---|---|---|---|---|---|---|---|
+| M01 | WT | DSS 2.5% | 0 | 22.1 | 0 | 0 | 0 |
 
-- Las columnas obligatorias son **Ratón, Genotipo, Día y Peso**.
-- **Tratamiento** es opcional. Si la incluyes (por ejemplo `Agua` / `DSS 2.5%`), los grupos se forman como
-  *Genotipo · Tratamiento*.
-- **DAI** es opcional. Si no hay datos de DAI, la pestaña de DAI no aparece.
-- Las columnas pueden llamarse distinto (`Mouse ID`, `Day`, `Weight`…): la app reconoce muchos sinónimos.
-- Si un ratón se sacrifica antes de tiempo, simplemente no pongas filas para los días que faltan.
+- Las columnas obligatorias son **Ratón, Genotipo, Día y Peso**. Las demás son opcionales.
+- Las columnas pueden llamarse distinto (`Mouse ID`, `Day`, `Weight`…): la app reconoce muchos sinónimos y
+  además las puedes elegir a mano.
 
-**Hoja `puntos_finales`** (opcional): una fila por ratón.
+**Hoja `puntos_finales`** (opcional): una fila por ratón, con longitud de colon, score histológico y cualquier
+otra columna numérica (MPO, citoquinas, peso del bazo…).
 
-| Ratón | Genotipo | Tratamiento | Longitud colon (cm) | Score histológico | Peso bazo (mg) | … |
-|---|---|---|---|---|---|---|
-
-Cualquier otra columna numérica que añadas (MPO, citoquinas, peso del bazo…) se puede analizar igual.
-Si no hay hoja de puntos finales, la app busca esas columnas en la hoja de seguimiento.
+> 💡 Si un Excel tuyo no se lee bien, guárdalo en `data/` y ejecuta `python -m pytest`: el test
+> `test_real_files_in_data` comprueba todos tus Excel de `data/` (solo en tu ordenador, nunca se suben).
 
 ### Qué estadística se aplica
 
@@ -167,10 +194,11 @@ applabo/
 │   │   └── export.py         #   exportar a Excel y ZIP
 │   └── modules/
 │       └── dss/              # lógica específica de DSS (sin interfaz)
-│           ├── core.py       #   leer el Excel, % de peso, grupos
+│           ├── blocks.py     #   lector del formato de bloques por día
+│           ├── core.py       #   formato tabla, % de peso, DAI, grupos
 │           └── curves.py     #   estadística de las curvas
-├── examples/dss_ejemplo.xlsx # datos INVENTADOS de ejemplo
-├── scripts/generar_ejemplo_dss.py
+├── examples/                 # plantillas con datos INVENTADOS (bloques y tabla)
+├── scripts/                  # generan las plantillas de ejemplo
 ├── tests/                    # pruebas automáticas
 ├── data/                     # ← TUS DATOS REALES (ignorada por Git, no se sube)
 ├── iniciar_windows.bat / iniciar_mac.command

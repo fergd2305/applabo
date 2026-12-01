@@ -31,6 +31,9 @@ TIME_SYNONYMS = {
     "dia": ["dia", "día", "day", "dias", "días", "d", "tiempo"],
     "peso": ["peso", "weight", "body_weight", "bw", "peso_corporal"],
     "dai": ["dai", "disease_activity_index", "indice_actividad", "score_dai"],
+    "heces": ["heces", "consistencia_heces", "stool", "stool_consistency", "diarrea"],
+    "sangre": ["sangre", "sangrado", "blood", "rectal_bleeding"],
+    "valoracion": ["valoracion_perdida_de_peso", "valoracion", "score_peso", "weight_loss_score"],
 }
 END_SYNONYMS = {
     "raton": TIME_SYNONYMS["raton"],
@@ -49,6 +52,9 @@ LABELS = {
     "peso_pct": "Peso (% del día 0)",
     "peso": "Peso (g)",
     "dai": "DAI",
+    "heces": "Heces (consistencia, 0-4)",
+    "sangre": "Sangre en heces (0-4)",
+    "valoracion": "Valoración pérdida de peso (0-4)",
     "longitud_colon": "Longitud de colon (cm)",
     "score_histologico": "Score histológico",
 }
@@ -98,6 +104,8 @@ class PreparedData:
     has_treatment: bool
     has_dai: bool
     messages: list[str] = field(default_factory=list)  # avisos para el usuario
+    dss_last_day: float | None = None                   # último día de DSS (para sombrear)
+    score_vars: list[str] = field(default_factory=list)  # variables diarias de puntuación disponibles
 
 
 def _clean_text(s: pd.Series) -> pd.Series:
@@ -116,7 +124,7 @@ def standardize_time(df: pd.DataFrame, mapping: dict[str, str | None]) -> tuple[
     out["genotipo"] = _clean_text(out["genotipo"])
     if "tratamiento" in out:
         out["tratamiento"] = _clean_text(out["tratamiento"])
-    for c in ["dia", "peso", "dai"]:
+    for c in ["dia", "peso", "dai", "heces", "sangre", "valoracion"]:
         if c in out:
             before = out[c].notna().sum()
             out[c] = pd.to_numeric(out[c], errors="coerce")
@@ -132,7 +140,7 @@ def standardize_time(df: pd.DataFrame, mapping: dict[str, str | None]) -> tuple[
     if dup.any():
         bad = sorted(out.loc[dup, "raton"].unique())
         msgs.append(f"Hay ratones con el mismo día repetido ({', '.join(map(str, bad[:10]))}): se usa la media.")
-        num = [c for c in ["peso", "dai"] if c in out]
+        num = [c for c in ["peso", "dai", "heces", "sangre", "valoracion"] if c in out]
         keys = ["raton", "dia"]
         first = out.drop(columns=num).drop_duplicates(keys)
         out = first.merge(out.groupby(keys, as_index=False)[num].mean(), on=keys)
@@ -202,7 +210,8 @@ def standardize_endpoints(
         if unknown:
             msgs.append(f"{len(unknown)} ratón(es) de puntos finales no están en el seguimiento: "
                         f"{', '.join(map(str, unknown[:10]))}.")
-        skip = {normalize(c) for c in ["raton", "genotipo", "tratamiento", "grupo", "dia", "peso", "dai"]}
+        skip = {normalize(c) for c in ["raton", "genotipo", "tratamiento", "grupo", "dia", "peso", "dai",
+                                       "hoja", "numero"]}
     else:
         # Sin hoja de puntos finales: busca columnas extra en la hoja de seguimiento
         used = {v for v in time_mapping.values() if v}
@@ -221,6 +230,14 @@ def standardize_endpoints(
         skip = {normalize(c) for c in ["raton", "genotipo", "tratamiento", "grupo"]}
         msgs.append("No hay hoja de puntos finales: se han tomado las columnas extra de la hoja de seguimiento.")
 
+    out, numeric_vars = numeric_endpoints(out, skip)
+    return out, numeric_vars, msgs
+
+
+def numeric_endpoints(out: pd.DataFrame, skip: set[str] | None = None) -> tuple[pd.DataFrame, list[str]]:
+    """Convierte a número las columnas de puntos finales y devuelve las utilizables (>= 2 valores)."""
+    skip = skip or {normalize(c) for c in ["raton", "genotipo", "tratamiento", "grupo", "hoja", "numero"]}
+    out = out.copy()
     numeric_vars = []
     for c in out.columns:
         if normalize(c) in skip or c in ID_COLUMNS:
@@ -231,7 +248,7 @@ def standardize_endpoints(
             numeric_vars.append(c)
     preferred = [v for v in ["longitud_colon", "score_histologico"] if v in numeric_vars]
     numeric_vars = preferred + [v for v in numeric_vars if v not in preferred]
-    return out.reset_index(drop=True), numeric_vars, msgs
+    return out.reset_index(drop=True), numeric_vars
 
 
 def prepare(
@@ -244,36 +261,131 @@ def prepare(
     baseline_day: float = 0,
     fallback_first_day: bool = False,
 ) -> PreparedData:
+    """Formato de tabla (una fila por ratón y día)."""
     raw = sheets[time_sheet]
     time, msgs = standardize_time(raw, time_mapping)
-    has_treatment = "tratamiento" in time and use_treatment
-    time = add_group(time, has_treatment)
-    time, m2 = percent_weight(time, baseline_day, fallback_first_day)
-    msgs += m2
     end_df = sheets.get(end_sheet) if end_sheet else None
     endpoints, end_vars, m3 = standardize_endpoints(end_df, end_mapping, time, raw, time_mapping)
-    msgs += m3
+    return finalize(time, endpoints, end_vars, msgs + m3, use_treatment, baseline_day, fallback_first_day)
+
+
+def prepare_blocks(
+    block_data,
+    use_dead_values: bool = False,
+    exclude_days: list[tuple[str, float]] | None = None,
+    use_treatment: bool = True,
+    baseline_day: float | None = None,
+    fallback_first_day: bool = False,
+    impute_weight_score: bool = True,
+) -> PreparedData:
+    """Formato de bloques por día (ver blocks.py)."""
+    from labapp.modules.dss.blocks import to_long
+
+    time = to_long(block_data, use_dead_values, exclude_days)
+    time["genotipo"] = time["genotipo"].astype("string")
+    if "tratamiento" in time:
+        time["tratamiento"] = time["tratamiento"].astype("string")
+    if baseline_day is None:
+        baseline_day = float(time["dia"].min())
+    endpoints, end_vars = numeric_endpoints(block_data.endpoints)
+    for c in ("genotipo", "tratamiento"):
+        if c in endpoints:
+            endpoints[c] = endpoints[c].astype("string")
+    data = finalize(time, endpoints, end_vars, [], use_treatment, baseline_day, fallback_first_day,
+                    impute_weight_score)
+    data.dss_last_day = block_data.dss_last_day
+    return data
+
+
+def compute_dai(time: pd.DataFrame, impute_weight_score: bool = True) -> tuple[pd.DataFrame, list[str]]:
+    """DAI = (heces + sangre + valoración de pérdida de peso) / 3, cada componente de 0 a 4.
+
+    Si falta la valoración de pérdida de peso, se calcula con la escala estándar a partir del
+    % de peso (o se cuenta como 0, que es lo que hace una fórmula de Excel con la celda vacía).
+    Si no hay heces/sangre, se usa el DAI que venga escrito en el Excel.
+    """
+    from labapp.modules.dss.blocks import weight_loss_score
+
+    msgs: list[str] = []
+    out = time.copy()
+    if "dai_excel" in out and "dai" not in out:
+        out["dai"] = out["dai_excel"]
+    if not {"heces", "sangre"} <= set(out.columns) or out[["heces", "sangre"]].isna().all().all():
+        return out, msgs
+    given = out["valoracion"] if "valoracion" in out else pd.Series(np.nan, index=out.index)
+    loss = 100 - out["peso_pct"]
+    computed = loss.map(weight_loss_score)
+    missing = given.isna() & out["peso_pct"].notna()
+    if impute_weight_score:
+        val = given.fillna(computed)
+        if missing.any():
+            msgs.append(f"Valoración de pérdida de peso vacía en {int(missing.sum())} registro(s): "
+                        "calculada con la escala estándar.")
+    else:
+        val = given.fillna(0)
+    out["valoracion_usada"] = val
+    dai = (out["heces"] + out["sangre"] + val) / 3
+    out["dai"] = dai.where(out["heces"].notna() & out["sangre"].notna())
+    return out, msgs
+
+
+def finalize(
+    time: pd.DataFrame,
+    endpoints: pd.DataFrame,
+    end_vars: list[str],
+    msgs: list[str],
+    use_treatment: bool,
+    baseline_day: float,
+    fallback_first_day: bool,
+    impute_weight_score: bool = True,
+) -> PreparedData:
+    has_treatment = "tratamiento" in time and use_treatment and time["tratamiento"].nunique() > 1
+    time = add_group(time, has_treatment)
+    time, m2 = percent_weight(time, baseline_day, fallback_first_day)
+    time, m3 = compute_dai(time, impute_weight_score)
+    msgs = msgs + m2 + m3
     if not endpoints.empty:
         endpoints = add_group(endpoints.assign(genotipo=endpoints["genotipo"].astype("string")), has_treatment)
     groups = list(pd.unique(time["grupo"]))
+    scores = [v for v in ("dai", "heces", "sangre", "valoracion_usada") if v in time and time[v].notna().any()]
     return PreparedData(time, endpoints, end_vars, groups, has_treatment,
-                        "dai" in time and time["dai"].notna().any(), msgs)
+                        "dai" in time and time["dai"].notna().any(), msgs, score_vars=scores)
+
+
+def exclude(data: PreparedData, mice: list[str]) -> PreparedData:
+    """Quita ratones de todos los análisis."""
+    if not mice:
+        return data
+    time = data.time[~data.time["raton"].isin(mice)]
+    ends = data.endpoints[~data.endpoints["raton"].isin(mice)] if not data.endpoints.empty else data.endpoints
+    return PreparedData(time, ends, data.endpoint_vars, list(pd.unique(time["grupo"])), data.has_treatment,
+                        data.has_dai, data.messages, data.dss_last_day, data.score_vars)
+
+
+def is_table_format(sheets: dict[str, pd.DataFrame]) -> bool:
+    """True si alguna hoja tiene cabecera en la primera fila con columnas de día y peso."""
+    for df in sheets.values():
+        g = guess_columns(df.columns, TIME_SYNONYMS)
+        if g["dia"] and g["peso"] and g["raton"]:
+            return True
+    return False
 
 
 def default_group_order(groups: list[str]) -> list[str]:
     """Pone primero los WT / controles, como se suele presentar."""
     def key(g: str):
-        n = normalize(g)
-        geno = n.split("_")[0]
-        is_wt = geno in {"wt", "wildtype", "control", "ctrl", "silvestre"} or n.startswith("wt")
-        is_ctrl_trt = any(t in n for t in ["agua", "water", "h2o", "vehiculo", "vehicle", "control", "ctrl"])
-        return (0 if is_wt else 1, 0 if is_ctrl_trt else 1, g)
+        geno, _, trt = g.partition(GROUP_SEP)
+        tokens = normalize(geno).split("_")
+        is_wt = bool({"wt", "wildtype", "silvestre", "control", "ctrl"} & set(tokens)) or "wt" in normalize(geno)
+        is_ctrl_trt = _is_control_treatment(trt) if trt else False
+        return (0 if is_wt else 1, 0 if is_ctrl_trt else 1)  # orden estable: respeta el orden del Excel
     return sorted(groups, key=key)
 
 
 def _is_control_treatment(name: str) -> bool:
     n = normalize(name)
-    return any(t in n for t in ["agua", "water", "h2o", "vehiculo", "vehicle", "control", "ctrl", "naive"])
+    return any(t in n for t in ["agua", "water", "h2o", "vehiculo", "vehicle", "control", "ctrl", "naive",
+                                "sin_dss", "basal"])
 
 
 def meaningful_pairs(groups: list[str]) -> list[tuple[str, str]]:
