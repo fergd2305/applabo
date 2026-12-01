@@ -1,0 +1,39 @@
+# =====================================================================
+#  PRIVACIDAD DE LOS DATOS
+#  El repositorio es PÚBLICO. Nunca deben subirse datos reales.
+#  - La carpeta data/ es donde guardas tus Excel reales: se ignora entera.
+#  - Por seguridad, también se ignora CUALQUIER Excel/CSV fuera de examples/.
+#  - Los resultados exportados (resultados/, *.zip) tampoco se suben.
+# =====================================================================
+data/
+resultados/
+*.xlsx
+*.xls
+*.xlsm
+*.csv
+*.tsv
+*.zip
+
+# Solo se permiten los ficheros de ejemplo (datos inventados)
+!examples/
+!examples/*.xlsx
+
+# Figuras exportadas sueltas
+*.png
+*.svg
+*.pdf
+
+# Entorno virtual de Python y cachés
+.venv/
+venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Secretos de Streamlit (no se usan, pero por si acaso)
+.streamlit/secrets.toml
+
+# Ficheros del sistema
+.DS_Store
+Thumbs.db
+~$*

@@ -1,0 +1,10 @@
+[project]
+name = "applabo"
+version = "0.1.0"
+description = "App local (Streamlit) para analizar resultados de laboratorio"
+requires-python = ">=3.10"
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
+filterwarnings = ["ignore::DeprecationWarning", "ignore::FutureWarning"]

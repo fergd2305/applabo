@@ -1,0 +1,10 @@
+# Dependencias de AppLabo. Probado con Python 3.13 y las versiones indicadas entre paréntesis.
+streamlit>=1.40,<2        # (1.67.0) interfaz web local
+pandas>=2.2,<4            # (3.1.2) tablas
+openpyxl>=3.1,<4          # (3.1.5) leer/escribir Excel
+numpy>=1.26,<3            # (2.5.5)
+scipy>=1.13,<2            # (1.18.1) tests estadísticos
+statsmodels>=0.14,<1      # (0.15.0) modelo lineal mixto, ANOVA de dos vías
+pingouin>=0.5.5,<1        # (0.7.0) ANOVA mixto, ANOVA de Welch, Games-Howell
+matplotlib>=3.8,<4        # (3.11.2) gráficas
+pytest>=8                 # (9.2.0) solo para ejecutar los tests

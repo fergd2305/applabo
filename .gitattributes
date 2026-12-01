@@ -1,0 +1,6 @@
+# Finales de línea correctos para cada sistema
+*.bat      text eol=crlf
+*.command  text eol=lf
+*.py       text eol=lf
+*.md       text eol=lf
+*.xlsx     binary
